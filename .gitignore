@@ -3,4 +3,13 @@
 *.dat
 !requirements.txt
 *.venv/
+venv/
 *.vscode/
+__pycache__/
+playlists_to_import/
+staged_playlists/
+.s2am_progress.jsonl
+.s2am_state.json
+.s2am.pid
+.s2am_run.log
+.claude/

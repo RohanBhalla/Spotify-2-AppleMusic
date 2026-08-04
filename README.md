@@ -4,7 +4,30 @@ Based on the work of [@simonschellaert](https://github.com/simonschellaert/spoti
 
 ### Import your Spotify playlist to Apple Music **for free** using Python!
 
-## Usage
+## Quick start: automated interactive CLI
+
+This fork adds `s2am_cli.py`, a single interactive command that wraps the whole
+process below:
+
+```bash
+pip install -r requirements.txt
+python3 s2am_cli.py run
+```
+
+It will:
+1. Ask for the folder of Exportify CSVs and which playlists you want (typos and
+   approximate names are fine — it fuzzy-matches against the files in that folder).
+2. Walk you step-by-step through capturing your Apple Music Authorization token,
+   media-user-token, cookies and storefront country code, validating each one
+   (e.g. catching a pasted value that isn't actually a JWT) before saving it.
+3. Run the conversion with a live per-track progress bar, or detach it to the
+   background (`python3 s2am_cli.py status` reports real-time progress from
+   anywhere — no more guessing whether a long run is stuck).
+
+Other commands: `python3 s2am_cli.py auth --force` to redo saved credentials,
+`python3 s2am_cli.py status` to check a background run.
+
+## Manual usage
 
 ### 1. Export your Spotify Playlist to a CSV file
 

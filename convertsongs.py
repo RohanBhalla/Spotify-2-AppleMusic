@@ -18,14 +18,23 @@ from csv_column_names import (
 # Delay (in seconds) to wait between tracks (to avoid getting rate limted) - reduce at own risk
 delay = 1
 
-# Checking if the command is correct
-if len(argv) > 1 and argv[1]:
-    pass
-else:
-    print(
-        "\nCommand usage:\npython3 convertsongs.py yourplaylist.csv\nMore info at https://github.com/therealmarius/Spotify-2-AppleMusic"
+# Session credentials -- set via configure() when imported as a module,
+# or populated from .dat files / prompts in the __main__ block below.
+token = None
+media_user_token = None
+cookies = None
+country_code = None
+
+
+def configure(token_, media_user_token_, cookies_, country_code_):
+    """Set the Apple Music session credentials used by every request in this module."""
+    global token, media_user_token, cookies, country_code
+    token, media_user_token, cookies, country_code = (
+        token_,
+        media_user_token_,
+        cookies_,
+        country_code_,
     )
-    exit()
 
 
 # Function to get contents of file if it exists
@@ -80,19 +89,6 @@ def create_apple_music_playlist(session, playlist_name):
             f"Error {response.status_code} while creating playlist {playlist_name}!"
         )
         sys.exit(1)
-
-
-# Getting user's data for the connection
-token = get_connection_data(
-    "token.dat", "\nPlease enter your Apple Music Authorization (Bearer token):\n"
-)
-media_user_token = get_connection_data(
-    "media_user_token.dat", "\nPlease enter your media user token:\n"
-)
-cookies = get_connection_data("cookies.dat", "\nPlease enter your cookies:\n")
-country_code = get_connection_data(
-    "country_code.dat", "\nPlease enter the country code (e.g., FR, UK, US etc.): "
-)
 
 
 # apple limit is 20 calls per minute
@@ -353,7 +349,13 @@ def get_playlist_track_ids(session, playlist_id):
 
 
 # Opening session
-def create_playlist_and_add_song(file):
+def create_playlist_and_add_song(file, on_progress=None):
+    """Create (or reuse) an Apple Music playlist from a Spotify-exported CSV and add its songs.
+
+    If given, on_progress(dict) is called after every processed row with keys:
+    playlist_name, index, total, title, artist, status (one of "added",
+    "duplicate", "error", "not_found"), converted, failed. Returns a stats dict.
+    """
     with requests.Session() as s:
         s.headers.update(
             {
@@ -380,7 +382,6 @@ def create_playlist_and_add_song(file):
     playlist_name = playlist_name.split(".")
     playlist_name = playlist_name[0]
     playlist_name = playlist_name.replace("_", " ")
-    playlist_name = playlist_name.capitalize()
 
     playlist_identifier = create_apple_music_playlist(s, playlist_name)
 
@@ -391,16 +392,31 @@ def create_playlist_and_add_song(file):
     with open(str(file), encoding="utf-8") as file:
         file = csv.reader(file)
         header_row = next(file)
-        if (
-            header_row[1] not in valid_track_names_columns
-            or header_row[3] not in valid_artist_names_columns
-            or header_row[5] not in valid_album_names_columns
-            or header_row[16] != "ISRC"
-        ):
+
+        def find_col(valid_names):
+            for i, col in enumerate(header_row):
+                if col in valid_names:
+                    return i
+            return None
+
+        track_idx = find_col(valid_track_names_columns)
+        artist_idx = find_col(valid_artist_names_columns)
+        album_idx = find_col(valid_album_names_columns)
+        album_artist_idx = find_col(["Album Artist Name(s)"])
+        date_idx = find_col(["Release Date", "Album Release Date"])
+        isrc_idx = find_col(["ISRC"])
+
+        if track_idx is None or artist_idx is None or album_idx is None:
             print(
                 "\nThe CSV file is not in the correct format!\nPlease be sure to download the CSV file(s) only from https://watsonbox.github.io/exportify/.\n\n"
             )
             return
+        if isrc_idx is None:
+            print(
+                "No ISRC column found in this CSV -- will match by title/artist/album only.\n"
+            )
+        rows = list(file)
+        total = len(rows)
         # Initializing variables for the stats
         n = 0
         isrc_based = 0
@@ -408,18 +424,38 @@ def create_playlist_and_add_song(file):
         converted = 0
         failed = 0
         # Looping through the CSV file
-        for row in file:
+        for row in rows:
             n += 1
             # Trying to get the iTunes ID of the song
-            title, artist, album, album_artist, date, isrc = (
-                escape_apostrophes(row[1]),
-                escape_apostrophes(row[3]),
-                escape_apostrophes(row[5]),
-                escape_apostrophes(row[7]),
-                escape_apostrophes(row[8]),
-                escape_apostrophes(row[16]),
+            title = escape_apostrophes(row[track_idx])
+            artist = escape_apostrophes(row[artist_idx])
+            album = escape_apostrophes(row[album_idx])
+            album_artist = (
+                escape_apostrophes(row[album_artist_idx])
+                if album_artist_idx is not None
+                else artist
             )
-            track_id = match_isrc_to_itunes_id(s, album, album_artist, isrc)
+            date = escape_apostrophes(row[date_idx]) if date_idx is not None else ""
+            isrc = escape_apostrophes(row[isrc_idx]) if isrc_idx is not None else ""
+
+            def report(status):
+                if on_progress:
+                    on_progress(
+                        {
+                            "playlist_name": playlist_name,
+                            "index": n,
+                            "total": total,
+                            "title": title,
+                            "artist": artist,
+                            "status": status,
+                            "converted": converted,
+                            "failed": failed,
+                        }
+                    )
+
+            track_id = (
+                match_isrc_to_itunes_id(s, album, album_artist, isrc) if isrc else None
+            )
             if track_id:
                 isrc_based += 1
             else:
@@ -435,6 +471,7 @@ def create_playlist_and_add_song(file):
                 if str(track_id) in playlist_track_ids:
                     print(f"Song {track_id} already in playlist {playlist_name}!\n")
                     failed += 1
+                    report("duplicate")
                     continue
                 if delay >= 0.5:
                     sleep(delay)
@@ -445,6 +482,7 @@ def create_playlist_and_add_song(file):
                 )
                 if result == "OK":
                     converted += 1
+                    report("added")
                 elif result == "ERROR":
                     with open(
                         f"{playlist_name}_noresult.txt", "a+", encoding="utf-8"
@@ -454,8 +492,10 @@ def create_playlist_and_add_song(file):
                         )
                         f.write("\n")
                     failed += 1
+                    report("error")
                 elif result == "DUPLICATE":
                     failed += 1
+                    report("duplicate")
             # If not, write it in a file
             else:
                 print(f"N°{n} | {title} | {artist} | {album} => NOT FOUND\n")
@@ -463,16 +503,40 @@ def create_playlist_and_add_song(file):
                     f.write(f"{title} | {artist} | {album} => NOT FOUND\n")
                     f.write("\n")
                 failed += 1
+                report("not_found")
             sleep(delay)
     # Printing the stats report
     converted_percentage = round(converted / n * 100) if n > 0 else 100
     print(
         f"\n - STAT REPORT -\nPlaylist Songs: {n}\nConverted Songs: {converted}\nFailed Songs: {failed}\nPlaylist converted at {converted_percentage}%\n\nConverted using ISRC: {isrc_based}\nConverted using text based search: {text_based}\n\n"
     )
+    return {
+        "playlist_name": playlist_name,
+        "songs": n,
+        "converted": converted,
+        "failed": failed,
+        "percentage": converted_percentage,
+        "isrc_based": isrc_based,
+        "text_based": text_based,
+    }
 
 
 if __name__ == "__main__":
     if len(argv) > 1 and argv[1]:
+        configure(
+            get_connection_data(
+                "token.dat",
+                "\nPlease enter your Apple Music Authorization (Bearer token):\n",
+            ),
+            get_connection_data(
+                "media_user_token.dat", "\nPlease enter your media user token:\n"
+            ),
+            get_connection_data("cookies.dat", "\nPlease enter your cookies:\n"),
+            get_connection_data(
+                "country_code.dat",
+                "\nPlease enter the country code (e.g., FR, UK, US etc.): ",
+            ),
+        )
         if ".csv" in argv[1]:
             create_playlist_and_add_song(argv[1])
         else:
@@ -486,6 +550,10 @@ if __name__ == "__main__":
             for file in files:
                 if ".csv" in file:
                     create_playlist_and_add_song(os.path.join(argv[1], file))
+    else:
+        print(
+            "\nCommand usage:\npython3 convertsongs.py yourplaylist.csv\nMore info at https://github.com/therealmarius/Spotify-2-AppleMusic"
+        )
 
 # Developed by @therealmarius on GitHub
 # Based on the work of @simonschellaert on GitHub
